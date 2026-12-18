@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cronproof — cron expressions, checked properly</title>
+<meta name="description" content="Parse a cron expression, see exactly where it is wrong, and compute its next runs in any time zone, DST included.">
+<style>
+  :root { color-scheme: light dark; --accent: #b3541e; --line: #8884; }
+  body { font-family: ui-sans-serif, system-ui, sans-serif; margin: 0 auto;
+         max-width: 44rem; padding: 2rem 1.25rem 4rem; line-height: 1.55; }
+  h1 { font-size: 2rem; margin-bottom: .25rem; }
+  h1 .proof { color: var(--accent); }
+  .tagline { opacity: .75; margin-top: 0; }
+  label { font-weight: 600; display: block; margin-top: 1.25rem; }
+  input[type="text"], select { font: inherit; padding: .55rem .7rem; width: 100%;
+    box-sizing: border-box; border: 1px solid var(--line); border-radius: .5rem;
+    background: transparent; color: inherit; }
+  #expr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.15rem; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 34rem) { .row { grid-template-columns: 1fr; } }
+  .examples button { font: inherit; font-family: ui-monospace, monospace; font-size: .85rem;
+    margin: .35rem .35rem 0 0; padding: .3rem .6rem; border-radius: 2rem;
+    border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+  .examples button:hover { border-color: var(--accent); color: var(--accent); }
+  #error { display: none; border: 1px solid #c0392b; border-radius: .5rem;
+    padding: .8rem 1rem; margin-top: 1.25rem; }
+  #error pre { margin: .5rem 0 0; font-size: 1rem; overflow-x: auto; }
+  #result { margin-top: 1.25rem; }
+  #explain { font-size: 1.1rem; }
+  table { border-collapse: collapse; width: 100%; margin-top: .75rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line); }
+  td.mono { font-family: ui-monospace, monospace; font-size: .92rem; }
+  footer { margin-top: 3rem; opacity: .7; font-size: .92rem; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<h1>Cron<span class="proof">proof</span></h1>
+<p class="tagline">A cron expression parser that treats hostile input as the normal case:
+exact error positions, DST-aware next runs in any IANA time zone, and a test suite
+that covers the edge cases.</p>
+
+<label for="expr">Cron expression</label>
+<input type="text" id="expr" value="*/15 9-17 * * MON-FRI" spellcheck="false"
+       autocomplete="off" autocapitalize="off">
+<div class="examples" id="examples"></div>
+
+<div class="row">
+  <div>
+    <label for="tz">Time zone</label>
+    <select id="tz"></select>
+  </div>
+  <div>
+    <label for="count">Upcoming runs</label>
+    <select id="count">
+      <option>5</option><option selected>8</option><option>15</option><option>30</option>
+    </select>
+  </div>
+</div>
+
+<div id="error" role="alert"></div>
+<div id="result">
+  <p id="explain"></p>
+  <table>
+    <thead><tr><th>Next runs (in the chosen zone)</th><th>UTC</th></tr></thead>
+    <tbody id="runs"></tbody>
+  </table>
+</div>
+
+<footer>
+  <p>Semantics worth knowing: when both day-of-month and day-of-week are restricted,
+  either one matching is enough (the Vixie cron rule). A wall time inside a DST
+  spring-forward gap never fires; one inside a fall-back overlap fires once, at its
+  first occurrence. Impossible schedules such as <code>0 0 30 2 *</code> report
+  “never” instead of guessing.</p>
+  <p>Built for the Precision lane of the Code Olympics Winter Championship 2026.
+  Source, CLI and the full test suite are in the repository — run
+  <code>node --test</code>.</p>
+</footer>
+
+<script type="module">
+import { parseCron, CronError } from "./src/cron.js";
+
+const exprEl = document.getElementById("expr");
+const tzEl = document.getElementById("tz");
+const countEl = document.getElementById("count");
+const errorEl = document.getElementById("error");
+const resultEl = document.getElementById("result");
+const explainEl = document.getElementById("explain");
+const runsEl = document.getElementById("runs");
+
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const zones = [...new Set([
+  localZone, "UTC", "Asia/Jakarta", "Asia/Kolkata", "Asia/Kathmandu",
+  "Europe/London", "Europe/Berlin", "America/New_York", "America/Chicago",
+  "America/Los_Angeles", "Pacific/Auckland", "Australia/Sydney",
+])];
+for (const zone of zones) {
+  const option = document.createElement("option");
+  option.value = zone;
+  option.textContent = zone === localZone ? `${zone} (your zone)` : zone;
+  tzEl.append(option);
+}
+tzEl.value = localZone;
+
+const examples = [
+  "*/15 9-17 * * MON-FRI", "0 9 L * *", "0 9 * * 5#3", "30 2 * * *",
+  "0 0 29 2 *", "0 0 13 * 5", "0 0 30 2 *", "61 * * * *", "@daily",
+];
+const examplesEl = document.getElementById("examples");
+for (const example of examples) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = example;
+  button.addEventListener("click", () => { exprEl.value = example; update(); });
+  examplesEl.append(button);
+}
+
+function escapeHtml(text) {
+  return text.replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function update() {
+  const expression = exprEl.value;
+  let schedule;
+  try {
+    schedule = parseCron(expression);
+  } catch (err) {
+    if (!(err instanceof CronError)) throw err;
+    resultEl.style.display = "none";
+    errorEl.style.display = "block";
+    let caret = "";
+    if (err.position !== null && !expression.trimStart().startsWith("@")) {
+      caret = `<pre>${escapeHtml(expression)}\n${" ".repeat(err.position)}^</pre>`;
+    }
+    errorEl.innerHTML = `<strong>Not a valid schedule.</strong> ${escapeHtml(err.message)}${caret}`;
+    return;
+  }
+  errorEl.style.display = "none";
+  resultEl.style.display = "block";
+  explainEl.textContent = schedule.explain();
+
+  const runs = schedule.nextN(Number(countEl.value), new Date(), { timeZone: tzEl.value });
+  if (runs.length === 0) {
+    runsEl.innerHTML = `<tr><td colspan="2">Never — this schedule has no occurrence
+      in the next 40 years.</td></tr>`;
+    return;
+  }
+  const format = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tzEl.value, hourCycle: "h23", weekday: "short",
+    year: "numeric", month: "short", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  runsEl.innerHTML = runs.map((run) =>
+    `<tr><td>${escapeHtml(format.format(run))}</td>` +
+    `<td class="mono">${run.toISOString()}</td></tr>`,
+  ).join("");
+}
+
+for (const el of [exprEl, tzEl, countEl]) el.addEventListener("input", update);
+update();
+</script>
+</body>
+</html>
