@@ -194,6 +194,7 @@ function parseDayOfMonth(text, position) {
     lastDayOffsets: new Set(), // L-1, L-2, ...
     lastWeekday: false,      // LW
     nearestWeekdays: new Set(), // 15W
+    any: text === "?",
     restricted: !text.startsWith("*") && text !== "?",
   };
   if (text === "?") return result;
@@ -251,6 +252,7 @@ function parseDayOfWeek(text, position) {
     values: new Set(),        // 0-6, Sunday = 0
     lastOfMonth: new Set(),   // 5L -> last Friday
     nthOfMonth: [],           // 5#3 -> third Friday: { dow, nth }
+    any: text === "?",
     restricted: !text.startsWith("*") && text !== "?",
   };
   if (text === "?") return result;
@@ -295,7 +297,9 @@ function parseDayOfWeek(text, position) {
           field, offset, rawItem);
       }
       result.nthOfMonth.push({ dow, nth });
-    } else if (/[LW]/.test(item)) {
+    } else if (/^\d+[LW]/.test(item) || item === "W") {
+      // Note: names like WED/WEDNESDAY contain a W but are fine;
+      // only digit-led constructs (5W, 5L handled above) are invalid here.
       fail(
         `"${rawItem}" is not valid day-of-week syntax ` +
           `(supported: numbers, names, ranges, steps, lists, xL, x#n)`,
@@ -548,9 +552,10 @@ class Schedule {
     }
 
     if (dom.restricted && dow.restricted) return domMatch || dowMatch;
-    if (dom.restricted) return domMatch;
-    if (dow.restricted) return dowMatch;
-    return true;
+    // Otherwise both sides must match. A plain "*" matches every day
+    // through its value set; "?" matches through the any flag; a
+    // star-step like "*/2" restricts to its values, as in Vixie cron.
+    return (dom.any || domMatch) && (dow.any || dowMatch);
   }
 
   // Does this schedule fire at the given instant (wall time in zone)?
